@@ -9,6 +9,7 @@ use eth_types::eth2::LightClientUpdate;
 use eth2_utility::consensus::NetworkConfig;
 use eth2_utility::types::{ClientMode, InitInput};
 use near_crypto::{InMemorySigner, SecretKey};
+use tokio::sync::OnceCell;
 use tokio::time::sleep;
 use tracing::{debug, error, info, warn};
 
@@ -27,6 +28,8 @@ pub struct EthRelayer {
     execution_client: ExecutionClient,
     near_client: ContractClient,
     config: Config,
+    // LEGACY(0.7): contract version is checked once per process, remove with `legacy.rs`
+    is_legacy_contract: OnceCell<bool>,
 }
 
 impl EthRelayer {
@@ -40,6 +43,7 @@ impl EthRelayer {
             execution_client,
             near_client,
             config,
+            is_legacy_contract: OnceCell::new(),
         })
     }
 
@@ -55,6 +59,7 @@ impl EthRelayer {
             execution_client,
             near_client,
             config,
+            is_legacy_contract: OnceCell::new(),
         }
     }
 
@@ -210,7 +215,7 @@ impl EthRelayer {
         }
 
         // LEGACY(0.7): contracts before 0.8.0 take the pre-Gloas format, remove with `legacy.rs`
-        if legacy::is_legacy_contract(&self.near_client).await? {
+        if self.is_legacy_contract().await? {
             let update: legacy::LightClientUpdate =
                 self.fetch_update_for_slots(near_slot, eth_slot).await?;
             self.near_client.submit_light_client_update(update).await?;
@@ -283,7 +288,7 @@ impl EthRelayer {
         headers.reverse();
 
         // LEGACY(0.7): contracts before 0.8.0 take the pre-Amsterdam format, remove with `legacy.rs`
-        if legacy::is_legacy_contract(&self.near_client).await? {
+        if self.is_legacy_contract().await? {
             let headers = legacy::to_legacy_headers(&headers)?;
             self.near_client.submit_execution_headers(&headers).await?;
             return Ok(RelayResult::Submitted);
@@ -292,6 +297,14 @@ impl EthRelayer {
         self.near_client.submit_execution_headers(&headers).await?;
 
         Ok(RelayResult::Submitted)
+    }
+
+    // LEGACY(0.7): remove with `legacy.rs`
+    async fn is_legacy_contract(&self) -> Result<bool> {
+        self.is_legacy_contract
+            .get_or_try_init(|| legacy::is_legacy_contract(&self.near_client))
+            .await
+            .copied()
     }
 
     async fn fetch_update_for_slots<T: serde::de::DeserializeOwned>(

@@ -5,8 +5,8 @@
 //!   payload header instead of the execution block hash;
 //! - `submit_execution_header`: `BlockHeader` has no Amsterdam fields.
 //!
-//! The relayer checks the contract version on every iteration and switches to these types, so it
-//! can be deployed before the contract upgrade and keeps working across it.
+//! The relayer checks the contract version once per process and switches to these types, so it
+//! can be deployed before the contract upgrade; after the upgrade it has to be restarted.
 //!
 //! TODO: remove this module and the `LEGACY(0.7)` branches once all contracts run 0.8.0+.
 
