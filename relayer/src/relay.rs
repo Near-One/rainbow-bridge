@@ -9,10 +9,12 @@ use eth_types::eth2::LightClientUpdate;
 use eth2_utility::consensus::NetworkConfig;
 use eth2_utility::types::{ClientMode, InitInput};
 use near_crypto::{InMemorySigner, SecretKey};
+use tokio::sync::OnceCell;
 use tokio::time::sleep;
 use tracing::{debug, error, info, warn};
 
 use crate::config::Config;
+use crate::legacy;
 
 #[derive(Debug)]
 pub enum RelayResult {
@@ -26,6 +28,8 @@ pub struct EthRelayer {
     execution_client: ExecutionClient,
     near_client: ContractClient,
     config: Config,
+    // LEGACY(0.7): contract version is checked once per process, remove with `legacy.rs`
+    is_legacy_contract: OnceCell<bool>,
 }
 
 impl EthRelayer {
@@ -39,6 +43,7 @@ impl EthRelayer {
             execution_client,
             near_client,
             config,
+            is_legacy_contract: OnceCell::new(),
         })
     }
 
@@ -54,6 +59,7 @@ impl EthRelayer {
             execution_client,
             near_client,
             config,
+            is_legacy_contract: OnceCell::new(),
         }
     }
 
@@ -208,7 +214,15 @@ impl EthRelayer {
             return Ok(RelayResult::Skipped);
         }
 
-        let update = self.fetch_update_for_slots(near_slot, eth_slot).await?;
+        // LEGACY(0.7): contracts before 0.8.0 take the pre-Gloas format, remove with `legacy.rs`
+        if self.is_legacy_contract().await? {
+            let update: legacy::LightClientUpdate =
+                self.fetch_update_for_slots(near_slot, eth_slot).await?;
+            self.near_client.submit_light_client_update(update).await?;
+            return Ok(RelayResult::Submitted);
+        }
+
+        let update: LightClientUpdate = self.fetch_update_for_slots(near_slot, eth_slot).await?;
 
         // Pre-check the finalized header with the same logic as the contract. Around a fork the
         // finalized header may not be supported yet (e.g. pre-Gloas header in Gloas format),
@@ -272,16 +286,32 @@ impl EthRelayer {
 
         info!("Fetched {} headers, submitting to NEAR", headers.len());
         headers.reverse();
+
+        // LEGACY(0.7): contracts before 0.8.0 take the pre-Amsterdam format, remove with `legacy.rs`
+        if self.is_legacy_contract().await? {
+            let headers = legacy::to_legacy_headers(&headers)?;
+            self.near_client.submit_execution_headers(&headers).await?;
+            return Ok(RelayResult::Submitted);
+        }
+
         self.near_client.submit_execution_headers(&headers).await?;
 
         Ok(RelayResult::Submitted)
     }
 
-    async fn fetch_update_for_slots(
+    // LEGACY(0.7): remove with `legacy.rs`
+    async fn is_legacy_contract(&self) -> Result<bool> {
+        self.is_legacy_contract
+            .get_or_try_init(|| legacy::is_legacy_contract(&self.near_client))
+            .await
+            .copied()
+    }
+
+    async fn fetch_update_for_slots<T: serde::de::DeserializeOwned>(
         &self,
         near_slot: u64,
         eth_slot: u64,
-    ) -> Result<eth_types::eth2::LightClientUpdate> {
+    ) -> Result<T> {
         let near_period = BeaconClient::get_period_for_slot(near_slot);
         let eth_period = BeaconClient::get_period_for_slot(eth_slot);
 
